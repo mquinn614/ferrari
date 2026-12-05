@@ -1268,6 +1268,7 @@
         " season, Ferrari's last titles remain the " + TITLES.driversYear + " Drivers' and " +
         TITLES.constructorsYear + " Constructors' Championships.";
     }
+    if (TITLES.updated) vl.textContent += " Last checked on " + TITLES.updated + ".";
   }
 
   /* Site name flips on the live data: "Finally" within 10 years of a title,
@@ -1294,7 +1295,9 @@
   }
 
   (function initTitles() {
-    fetch("data/ferrari-titles.json", { cache: "no-store" })
+    // Rotate the data URL hourly so caches cannot keep serving an old snapshot.
+    var hour = Math.floor(Date.now() / 3600000);
+    fetch("data/ferrari-titles.json?h=" + hour, { cache: "no-store" })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (d) {
         if (d && d.driversYear && d.constructorsYear) {

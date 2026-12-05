@@ -34,10 +34,12 @@ jobs. The latter uploads the latest JSON from main even if the file did not
 change, so a fresh run can repair a missed upload. The old cPanel cron is
 no longer required. If only publishing failed, rerun the failed publish job.
 
-Compare the updated date in the [public JSON](https://mqsandbox.com/ferrari/data/ferrari-titles.json)
-with the [committed file](data/ferrari-titles.json). The season fields advance
-only after a season finishes. The page has fallback figures if the JSON fails
-to load, so its appearance alone cannot confirm a successful refresh.
+Compare “Last checked on” in the [public footer](https://mqsandbox.com/ferrari/)
+with the updated date in the [committed file](data/ferrari-titles.json). The
+page requests the JSON with an hourly URL parameter to limit stale responses
+from caches. Reload after the next hour begins if needed. The season fields
+advance only after a season finishes. If the JSON fails to load, the page
+uses fallback figures and omits the check date.
 
 ## How the page consumes the data
 
