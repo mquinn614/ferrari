@@ -17,6 +17,7 @@ hiccup or API change never corrupts the committed file.
 Run `python update_titles.py --selftest` to exercise the pure logic offline.
 """
 import datetime as dt
+from email.utils import parsedate_to_datetime
 import json
 import os
 import sys
@@ -47,53 +48,98 @@ DRV_TITLE_YEARS = [1952, 1953, 1956, 1958, 1961, 1964, 1975, 1977,
                    1979, 2000, 2001, 2002, 2003, 2004, 2007]
 
 
+def retry_delay(value, attempt):
+    delay = 2 ** (attempt + 1)
+    if value:
+        try:
+            seconds = int(value)
+        except ValueError:
+            try:
+                seconds = parsedate_to_datetime(value).timestamp() - time.time()
+            except (ValueError, TypeError, OverflowError):
+                return delay
+        delay = max(delay, seconds)
+    return delay
+
+
 def get(path):
     sep = "&" if "?" in path else "?"
     url = API + path + sep + "format=json"
     req = urllib.request.Request(url, headers={"User-Agent": UA})
-    try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return json.load(r)
-    except urllib.error.HTTPError as e:
-        raise RuntimeError("HTTP %s for %s" % (e.code, url)) from e
+    for attempt in range(5):
+        time.sleep(1)
+        retry_after = None
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as exc:
+            reason = f"HTTP {exc.code}"
+            retry_after = (exc.headers or {}).get("Retry-After")
+            exc.close()
+            if exc.code not in (429, 500, 502, 503, 504):
+                raise RuntimeError(f"{reason} for {url}") from exc
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            reason = str(exc)
+        delay = retry_delay(retry_after, attempt)
+        if attempt == 4 or delay > 120:
+            raise RuntimeError(f"{reason} for {url} after {attempt + 1} attempts "
+                               f"(Retry-After={retry_after!r}). Run the workflow again later.")
+        print(f"{reason} for {url}. Retrying in {delay:g}s.", file=sys.stderr)
+        time.sleep(delay)
 
 
-# ---------------------------------------------------------------- title checks
-
-def season_complete(year, today):
-    """True if the season's last scheduled race is already in the past."""
-    races = get("/%d/races/" % year)["MRData"]["RaceTable"]["Races"]
-    if not races or not races[-1].get("date"):
-        return False
-    return dt.date.fromisoformat(races[-1]["date"]) < today
-
-
-def standings(path, key):
-    lists = get(path)["MRData"]["StandingsTable"]["StandingsLists"]
-    if not lists or not lists[0].get(key):
-        return None
-    return lists[0][key][0]
-
-
-def constructors_champion(year):
-    top = standings("/%d/constructorstandings/" % year, "ConstructorStandings")
-    if top and top.get("position") == "1":
-        return top["Constructor"]["constructorId"]
+def final_round(year, today):
+    data = get(f"/{year}/races/?limit=100")["MRData"]
+    races = data["RaceTable"]["Races"]
+    if len(races) != int(data["total"]):
+        raise ValueError(f"Incomplete schedule for {year}")
+    if races and dt.date.fromisoformat(races[-1]["date"]) < today:
+        return int(races[-1]["round"])
     return None
 
 
-def drivers_champion_constructors(year):
-    top = standings("/%d/driverstandings/" % year, "DriverStandings")
-    if top and top.get("position") == "1":
-        return [c["constructorId"] for c in top.get("Constructors", [])]
-    return []
+def champion(year, last_round, kind):
+    lists = get(f"/{year}/{kind.lower()}standings/1/")["MRData"]["StandingsTable"]["StandingsLists"]
+    if len(lists) != 1 or int(lists[0]["season"]) != year or int(lists[0]["round"]) != last_round:
+        raise ValueError(f"Final {kind} standings missing for {year} round {last_round}")
+    top, = lists[0][kind + "Standings"]
+    teams = [top["Constructor"]] if kind == "Constructor" else top["Constructors"]
+    if top["position"] != "1" or not teams:
+        raise ValueError(f"Missing {kind} champion for {year}")
+    return FERRARI in [team["constructorId"] for team in teams]
+
+
+def title_years(cur, today):
+    # Recheck the last season with a saved chart and every season since.
+    chart = cur.get("chart") or {}
+    start = 2009
+    cons, drv = CONS_TITLE_YEARS.copy(), DRV_TITLE_YEARS.copy()
+    if "constructorsTitleYears" in chart and "driversTitleYears" in chart:
+        start = max(start, min(cur["recordThrough"], cur["verifiedThrough"]))
+        cons += [y for y in chart["constructorsTitleYears"] if 2009 <= y < start]
+        drv += [y for y in chart["driversTitleYears"] if 2009 <= y < start]
+    latest = None
+    for year in range(start, today.year + 1):
+        last_round = final_round(year, today)
+        if last_round is None:
+            if year < today.year:
+                raise ValueError(f"Missing completed schedule for {year}")
+            break
+        if champion(year, last_round, "Constructor"):
+            cons.append(year)
+        if champion(year, last_round, "Driver"):
+            drv.append(year)
+        latest = year
+    if latest is None or latest < max(cur.get("verifiedThrough", 0), cur.get("recordThrough", 0)):
+        raise ValueError("Could not confirm the previously verified season")
+    return latest, cons, drv
 
 
 # ----------------------------------------------------------- chart aggregation
 
 def result_seasons(position):
     """Every season (with repetition) a Ferrari finished in `position`, paged in full."""
-    seasons, total, offset = [], None, 0
+    finishes, total, offset = set(), None, 0
     while True:
         d = get("/constructors/ferrari/results/%d/?limit=100&offset=%d" % (position, offset))["MRData"]
         if total is None:
@@ -101,12 +147,17 @@ def result_seasons(position):
         races = d["RaceTable"]["Races"]
         if not races:
             break
-        seasons.extend(int(r["season"]) for r in races)
-        offset += 100
+        # Pagination counts driver results. Shared drives count as one finish.
+        rows = sum(len(r["Results"]) for r in races)
+        if int(d["offset"]) != offset or int(d["total"]) != total or rows != min(100, total - offset):
+            raise ValueError(f"Incomplete P{position} page at {offset}")
+        finishes.update((int(r["season"]), int(r["round"])) for r in races)
+        offset += rows
         if offset >= total:
             break
-        time.sleep(0.3)
-    return seasons
+    if offset != total:
+        raise ValueError(f"Incomplete P{position} results")
+    return [year for year, _ in finishes]
 
 
 def count_by_year(seasons):
@@ -131,7 +182,10 @@ def compute_chart(latest_complete, cons_years, drv_years, start_year=START_YEAR)
     p3 = [y for y in result_seasons(3) if y <= latest_complete]
     print("chart: seasons entered...", file=sys.stderr)
     seasons_list = get("/constructors/ferrari/seasons/?limit=100")["MRData"]["SeasonTable"]["Seasons"]
-    seasons = sum(1 for s in seasons_list if int(s["season"]) <= latest_complete)
+    entered = {int(s["season"]) for s in seasons_list if int(s["season"]) <= latest_complete}
+    if entered != set(range(start_year, latest_complete + 1)):
+        raise ValueError("Incomplete Ferrari season list")
+    seasons = len(entered)
     return {
         "startYear": start_year,
         "wins": wins_array(count_by_year(p1), start_year, latest_complete),
@@ -185,56 +239,19 @@ def load_current():
 def main():
     today = dt.date.today()
     cur = load_current()
-    drivers_year = int(cur.get("driversYear", 2007))
-    constructors_year = int(cur.get("constructorsYear", 2008))
-
-    # Most recent fully-completed season (don't claim a season that's still running).
-    latest_complete = None
-    for year in range(today.year, 2008, -1):
-        try:
-            if season_complete(year, today):
-                latest_complete = year
-                break
-        except Exception as e:  # network/parse issue: try an earlier season
-            print("schedule check failed for %d: %s" % (year, e), file=sys.stderr)
-        time.sleep(0.3)
-    if latest_complete is None:
-        print("could not determine a completed season; leaving data unchanged", file=sys.stderr)
-        return 1
-
-    # Scan seasons since the last recorded titles for any new Ferrari championship.
-    new_cons, new_drv = [], []
-    for year in range(2009, latest_complete + 1):
-        try:
-            if constructors_champion(year) == FERRARI:
-                new_cons.append(year)
-                constructors_year = max(constructors_year, year)
-            if FERRARI in drivers_champion_constructors(year):
-                new_drv.append(year)
-                drivers_year = max(drivers_year, year)
-        except Exception as e:  # never write partial/uncertain title results
-            print("standings check failed for %d: %s" % (year, e), file=sys.stderr)
-            return 1
-        time.sleep(0.3)
-    cons_years = CONS_TITLE_YEARS + new_cons
-    drv_years = DRV_TITLE_YEARS + new_drv
-
-    # Chart data is best-effort: if it fails or looks wrong, keep the last good
-    # chart and don't advance recordThrough, but still update the title fields.
-    record_through = int(cur.get("recordThrough", 2024))
-    chart = cur.get("chart")
     try:
-        fresh = compute_chart(latest_complete, cons_years, drv_years)
-        print("chart totals: %s | wins_len=%d sum_wins=%d" % (
-            fresh["totals"], len(fresh["wins"]), sum(fresh["wins"])), file=sys.stderr)
-        fails = chart_guard_failures(fresh, latest_complete)
-        if not fails:
-            chart = fresh
-            record_through = latest_complete
-        else:
-            print("chart guards failed (%s); preserving existing chart data" % "; ".join(fails), file=sys.stderr)
-    except Exception as e:
-        print("chart aggregation failed (%s); preserving existing chart data" % e, file=sys.stderr)
+        latest_complete, cons_years, drv_years = title_years(cur, today)
+        constructors_year, drivers_year = max(cons_years), max(drv_years)
+        if constructors_year < cur["constructorsYear"] or drivers_year < cur["driversYear"]:
+            raise ValueError("Could not confirm the previously recorded titles")
+        chart = compute_chart(latest_complete, cons_years, drv_years)
+        fails = chart_guard_failures(chart, latest_complete)
+        if fails:
+            raise ValueError(", ".join(fails))
+    except Exception as exc:
+        print(f"Refresh failed. Leaving saved data unchanged. {exc}", file=sys.stderr)
+        return 1
+    record_through = latest_complete
 
     out = {
         "driversYear": drivers_year,

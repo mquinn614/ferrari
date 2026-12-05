@@ -16,10 +16,26 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      data_only:
+        type: boolean
+        default: false
+    secrets:
+      SFTP_HOST:
+        required: true
+      SFTP_USERNAME:
+        required: true
+      SFTP_PASSWORD:
+        required: true
+      SFTP_REMOTE_PATH:
+        required: true
+      SFTP_PORT:
+        required: false
 
 concurrency:
   group: deploy-main
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -31,14 +47,22 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          # The updater may have pushed a new commit since the run began.
+          ref: main
 
       - name: Stage static site
         run: |
           set -euo pipefail
           rm -rf site && mkdir -p site
-          cp index.html site/
-          cp -R assets site/
-          cp -R data site/
+          if [[ "${{ inputs.data_only }}" == "true" ]]; then
+            mkdir site/data
+            cp data/ferrari-titles.json site/data/
+          else
+            cp index.html site/
+            cp -R assets site/
+            cp -R data site/
+          fi
           find site -type f | sort
 
       - name: Upload site via scp (SFTP-compatible)
@@ -87,12 +111,13 @@ jobs:
           DEPLOY_PORT="${DEPLOY_PORT:-22}"
           export SSHPASS
           REMOTE_BASE="${DEPLOY_PATH%/}"
+          expected=$(sha256sum data/ferrari-titles.json | cut -d' ' -f1)
           sshpass -e ssh -p "${DEPLOY_PORT}" \
             -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
             "${DEPLOY_USER}@${DEPLOY_HOST}" \
             "test -f '${REMOTE_BASE}/index.html' && \
              test -f '${REMOTE_BASE}/assets/hero-car.webp' && \
-             test -f '${REMOTE_BASE}/data/ferrari-titles.json' && \
+               echo '${expected}  ${REMOTE_BASE}/data/ferrari-titles.json' | sha256sum -c - && \
              ls -la '${REMOTE_BASE}'"
 
       - name: Deployment summary
