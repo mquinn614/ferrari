@@ -13,23 +13,31 @@ committed back to this repo as `data/ferrari-titles.json`.
 
 | Piece | Trigger | What it does |
 | --- | --- | --- |
-| `.github/workflows/update-f1-data.yml` | Mondays 06:00 UTC + manual | Runs `scripts/update_titles.py`, commits `data/ferrari-titles.json` if changed |
+| `.github/workflows/update-f1-data.yml` | Mondays 06:00 UTC + manual | Runs `scripts/update_titles.py`, commits changed JSON on main and calls the Bluehost deploy |
 | `scripts/update_titles.py` | (called by the above) | Verifies Ferrari's latest titles, aggregates per-season wins + totals, writes the JSON. **Only writes data that passes sanity guards**; otherwise preserves the last good values |
-| `.github/workflows/deploy.yml` | Push to `main` | Stages `index.html` + `assets/` + `data/` and uploads to Bluehost over SSH (secrets: `SFTP_HOST/USERNAME/PASSWORD/REMOTE_PATH`) |
-| Bluehost cPanel cron (`0 1 * * *`) | Daily 1 a.m. | `curl`s the raw `data/ferrari-titles.json` from `main` into the mirror's `data/` folder |
+| `.github/workflows/deploy.yml` | Push to `main`, manual, or successful refresh on `main` | Uploads the full site for a normal deploy or just the JSON for a refresh and checks the uploaded JSON checksum |
 | `.github/workflows/keepalive.yml` | Monthly | Tiny commit so GitHub never auto-disables the scheduled workflows after 60 days of inactivity |
 | `.github/dependabot.yml` | Monthly | PRs to keep the workflow actions current |
 
-## ⚠️ Things that look redundant but aren't
+## Checking a refresh
 
-- **The Bluehost cron is essential, not superseded by `deploy.yml`.** Commits
-  made by the update workflow use the default `GITHUB_TOKEN`, and GitHub
-  deliberately does not let those trigger other workflows — so a data commit
-  never fires the deploy. The nightly cron is what keeps the mirror's data
-  fresh. (GitHub Pages is unaffected; it rebuilds on every push to `main`.)
-- **The page works with no data file at all.** `index.html` carries baked-in
-  fallback values (mirroring the committed JSON) and falls back gracefully if
-  the fetch fails, so neither host can break from a data problem.
+The weekly job rechecks the last verified season and every season since.
+It requires standings for the final scheduled round of each completed season.
+It rebuilds the historical chart, spaces API calls a second apart and retries
+temporary errors up to four times. If Jolpica requests a wait over two minutes,
+the run stops. A failed refresh leaves the committed JSON untouched.
+
+In Actions, select **Update F1 title data**, then **Run workflow** on **main**.
+Use a fresh run after changing the script. Other branches test the refresh
+without committing or publishing. On main, check both the update and publish
+jobs. The latter uploads the latest JSON from main even if the file did not
+change, so a fresh run can repair a missed upload. The old cPanel cron is
+no longer required. If only publishing failed, rerun the failed publish job.
+
+Compare the updated date in the [public JSON](https://mqsandbox.com/ferrari/data/ferrari-titles.json)
+with the [committed file](data/ferrari-titles.json). The season fields advance
+only after a season finishes. The page has fallback figures if the JSON fails
+to load, so its appearance alone cannot confirm a successful refresh.
 
 ## How the page consumes the data
 

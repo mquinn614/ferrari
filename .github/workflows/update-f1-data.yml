@@ -11,14 +11,22 @@ permissions:
 jobs:
   update:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      - name: Test updater offline
+        run: |
+          python scripts/update_titles.py --selftest
+          python -m unittest discover -s scripts
       - name: Refresh title data from Jolpica-F1
         run: python scripts/update_titles.py
+      - name: Show data changes
+        run: git diff -- data/ferrari-titles.json
       - name: Commit if changed
+        if: github.ref == 'refs/heads/main'
         run: |
           if [[ -n "$(git status --porcelain data/ferrari-titles.json)" ]]; then
             git config user.name "github-actions[bot]"
@@ -29,3 +37,18 @@ jobs:
           else
             echo "No changes to title data."
           fi
+
+  publish:
+    needs: update
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/deploy.yml
+    with:
+      data_only: true
+    secrets:
+      SFTP_HOST: ${{ secrets.SFTP_HOST }}
+      SFTP_USERNAME: ${{ secrets.SFTP_USERNAME }}
+      SFTP_PASSWORD: ${{ secrets.SFTP_PASSWORD }}
+      SFTP_REMOTE_PATH: ${{ secrets.SFTP_REMOTE_PATH }}
+      SFTP_PORT: ${{ secrets.SFTP_PORT }}
