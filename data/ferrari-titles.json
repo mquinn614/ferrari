@@ -1,11 +1,11 @@
 {
   "driversYear": 2007,
   "constructorsYear": 2008,
-  "verifiedThrough": 2025,
-  "recordThrough": 2025,
+  "verifiedThrough": 2026,
+  "recordThrough": 2026,
   "droughtBroken": false,
   "source": "https://api.jolpi.ca/ergast/f1/",
-  "updated": "2026-12-05",
+  "updated": "2026-12-07",
   "chart": {
     "startYear": 1950,
     "wins": [
@@ -84,7 +84,8 @@
       4,
       1,
       5,
-      0
+      0,
+      2
     ],
     "driversTitleYears": [
       1952,
@@ -122,9 +123,9 @@
       2008
     ],
     "totals": {
-      "wins": 248,
-      "podiums": 836,
-      "seasons": 76,
+      "wins": 250,
+      "podiums": 849,
+      "seasons": 77,
       "constructorsTitles": 16,
       "driversTitles": 15
     }
