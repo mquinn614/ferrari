@@ -5,7 +5,7 @@
   "recordThrough": 2026,
   "droughtBroken": false,
   "source": "https://api.jolpi.ca/ergast/f1/",
-  "updated": "2026-12-15",
+  "updated": "2026-12-21",
   "chart": {
     "startYear": 1950,
     "wins": [
